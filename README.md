@@ -3,18 +3,20 @@
 Installable Android builds of B Media. This repository holds release APKs only; the application
 source is not published here.
 
-**Install 1.0.2.** It is the same app as 1.0.1 plus one thing: if the app stopped on the previous
-run, it shows what it reported on the first screen, with a share button. That is how a crash gets
-read without a cable.
+**Install 1.0.4.** It is 1.0.3 plus one change: when the server refuses a read, the app shows an
+Arabic message at the top of the screen with a retry button and the name of the data that was
+refused, instead of closing a second after the first screen.
 
 | File | Edition | What it is |
 | --- | --- | --- |
-| BMedia-1.0.2.apk | Client (team members) | The app a member installs to browse, order and top up. |
-| BMediaAdmin-1.0.2.apk | Admin | The same application with the admin panel enabled, for staff. |
+| BMedia-1.0.4.apk | Client (team members) | The app a member installs to browse, order and top up. |
+| BMediaAdmin-1.0.4.apk | Admin | The same application with the admin panel enabled, for staff. |
 
-Both are version 1.0.2 (versionCode 3) and signed with the same release key as 1.0.1, so they
-install straight over it without uninstalling. The 1.0.1 files on the previous release still work
-and stay there.
+Both are version 1.0.4 (versionCode 5) and signed with the same release key as 1.0.1, so they
+install straight over it without uninstalling. Earlier releases stay where they are.
+
+If the red message appears, copy the line that starts with the data names and send it: that names
+exactly which read the server refused.
 
 ## Installing
 
@@ -27,6 +29,6 @@ be installed side by side.
 ## Checksums
 
 ```
-21e41f38047133f727dbfa26212e5abc4fd9cd7f0a7e03aa16b4eeb79d6ca2b8  BMedia-1.0.2.apk
-8b7fb686d24eebe4f339cbed474ea89188991a46676c7cef3bb81d0cebdf7555  BMediaAdmin-1.0.2.apk
+c2361006d59026f0d71bcd011687d53852efbabeb4956b1ebef99eccb4cff575  BMedia-1.0.4.apk
+a823a85cf41e2e300cfbdf73f3c4af6e102810f5702699b1e3299c2d086b85ca  BMediaAdmin-1.0.4.apk
 ```
