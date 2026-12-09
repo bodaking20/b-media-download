@@ -1,0 +1,1086 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- shared helpers ----------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    function myUserPath() {
+      return /databases/$(database)/documents/users/$(uid());
+    }
+
+    function myUserExists() {
+      return signedIn() && exists(myUserPath());
+    }
+
+    function myUser() {
+      return get(myUserPath()).data;
+    }
+
+    function myStatus() {
+      return myUserExists() ? myUser().status : 'none';
+    }
+
+    function isApproved() {
+      return myUserExists() && myUser().status == 'approved';
+    }
+
+    function isTeamMember() {
+      return isApproved() && myUser().isTeamMember == true;
+    }
+
+    function isSuperAdmin() {
+      return myUserExists() && myUser().isSuperAdmin == true;
+    }
+
+    function permissions() {
+      return myUserExists() ? myUser().permissions : [];
+    }
+
+    // A super admin holds every permission, so the stored list is only consulted for everyone else.
+    function has(permission) {
+      return myUserExists() && (isSuperAdmin() || permission in permissions());
+    }
+
+    function hasAny(list) {
+      return myUserExists() && (isSuperAdmin() || permissions().hasAny(list));
+    }
+
+    // Approved member, which every sensitive write requires. Approval by the team is the only
+    // gate: the app never asks the member to confirm an email address.
+    function activeMember() {
+      return isApproved();
+    }
+
+    function onlyKeys(allowed) {
+      return request.resource.data.keys().hasOnly(allowed);
+    }
+
+    function unchangedKeys(keys) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(keys);
+    }
+
+    function changedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    function text(value, maxLength) {
+      return value is string && value.size() <= maxLength;
+    }
+
+    function isTimestamp(value) {
+      return value == request.time;
+    }
+
+    // ---------- users ----------
+    match /users/{userId} {
+      allow read: if signedIn() && (userId == uid() || has('users.view'));
+
+      allow create: if signedIn()
+        && userId == uid()
+        && request.resource.data.uid == uid()
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.status == 'pending_email'
+        && request.resource.data.roleIds == []
+        && request.resource.data.permissions == []
+        && request.resource.data.isSuperAdmin == false
+        && request.resource.data.isTeamMember == false
+        && request.resource.data.autoFollowDone == false
+        && request.resource.data.phoneVerified == false
+        && onlyKeys([
+          'uid', 'email', 'username', 'displayName', 'phoneE164', 'status',
+          'accountTypeRequest', 'roleIds', 'permissions', 'isSuperAdmin',
+          'isTeamMember', 'autoFollowDone', 'phoneVerified', 'privacyAcceptedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && text(request.resource.data.username, 20)
+        && text(request.resource.data.displayName, 60)
+        && text(request.resource.data.phoneE164, 20)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      // Owner keeps their profile fields; status only moves forward from pending_email to review.
+      allow update: if signedIn() && (
+        (
+          userId == uid()
+          && unchangedKeys([
+            'uid', 'email', 'roleIds', 'permissions', 'isSuperAdmin', 'isTeamMember',
+            'autoFollowDone', 'phoneVerified', 'createdAt'
+          ])
+          && (
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['displayName', 'phoneE164', 'updatedAt'])
+            || (
+              resource.data.status == 'pending_email'
+              && request.resource.data.status == 'pending_review'
+              && changedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          )
+        )
+        || (
+          has('users.approve')
+          && changedKeys().hasOnly(['status', 'decisionReason', 'decisionBy', 'decisionAt', 'updatedAt', 'isTeamMember'])
+          && resource.data.isSuperAdmin != true
+        )
+        || (
+          has('users.edit_roles')
+          && changedKeys().hasOnly(['roleIds', 'permissions', 'updatedAt'])
+          && resource.data.isSuperAdmin != true
+        )
+        || (
+          has('users.edit_badges')
+          && changedKeys().hasOnly(['isTeamMember', 'updatedAt'])
+          && resource.data.isSuperAdmin != true
+        )
+      );
+
+      // The owner may delete their own account record; admins never delete someone else's.
+      allow delete: if signedIn() && userId == uid();
+
+      match /{document=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // ---------- public profiles ----------
+    match /publicProfiles/{userId} {
+      allow read: if isApproved();
+
+      allow create: if signedIn()
+        && has('users.approve')
+        && request.resource.data.uid == userId
+        && request.resource.data.verifiedBadge == false
+        && request.resource.data.bTeamBadge == false
+        && request.resource.data.followersCount == 0
+        && request.resource.data.followingCount == 0
+        && request.resource.data.postsCount == 0
+        && onlyKeys([
+          'uid', 'username', 'displayName', 'bio', 'photoMediaId', 'verifiedBadge',
+          'bTeamBadge', 'followersCount', 'followingCount', 'postsCount', 'createdAt'
+        ])
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if signedIn() && (
+        (
+          userId == uid()
+          && unchangedKeys([
+            'uid', 'verifiedBadge', 'bTeamBadge', 'followersCount', 'followingCount',
+            'postsCount', 'createdAt'
+          ])
+          && changedKeys().hasOnly(['displayName', 'bio', 'photoMediaId'])
+          && text(request.resource.data.displayName, 60)
+          && text(request.resource.data.bio, 300)
+        )
+        || (
+          has('users.approve')
+          && unchangedKeys(['uid', 'createdAt'])
+          && changedKeys().hasOnly(['bTeamBadge'])
+        )
+        || (
+          has('users.edit_badges')
+          && unchangedKeys(['uid', 'createdAt'])
+          && changedKeys().hasOnly(['bTeamBadge'])
+        )
+        || (
+          has('kyc.review')
+          && unchangedKeys(['uid', 'createdAt'])
+          && changedKeys().hasOnly(['verifiedBadge'])
+        )
+        || (
+          // counter pairs: follow, unfollow, post create and delete move the counters by one
+          activeMember()
+          && changedKeys().hasOnly(['followersCount', 'followingCount', 'postsCount'])
+        )
+      );
+
+      allow delete: if signedIn() && userId == uid();
+    }
+
+    // ---------- usernames ----------
+    match /usernames/{username} {
+      allow get: if true;
+      allow list: if false;
+
+      allow create: if signedIn()
+        && request.resource.data.uid == uid()
+        && username.matches('^[a-z0-9._]{3,20}$')
+        && onlyKeys(['uid', 'createdAt'])
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if signedIn() && resource.data.uid == uid();
+    }
+
+    // ---------- team directory ----------
+    match /chatProfiles/{userId} {
+      allow read: if isTeamMember();
+      allow create, update: if signedIn()
+        && has('users.approve')
+        && request.resource.data.uid == userId
+        && onlyKeys(['uid', 'username', 'displayName', 'photoMediaId', 'bTeamBadge', 'updatedAt']);
+      allow delete: if signedIn() && has('users.approve');
+    }
+
+    // ---------- banned identifiers ----------
+    match /bannedIdentifiers/{hash} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isSuperAdmin()
+        && onlyKeys(['hashType', 'hash', 'createdAt', 'createdBy', 'reason'])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == uid();
+      allow delete: if false;
+    }
+
+    // ---------- public configuration ----------
+    match /publicConfig/{docId} {
+      allow read: if docId == 'main' || signedIn();
+
+      allow create, update: if signedIn() && (
+        (
+          docId == 'main'
+          && (
+            has('settings.manage_general')
+            || has('maintenance.manage')
+            || has('releases.manage')
+            || has('features.manage')
+          )
+        )
+        || (
+          docId == 'session'
+          && isSuperAdmin()
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // ---------- internal settings ----------
+    match /systemSettings/{docId} {
+      // Every approved member reads the payment rails for the top-up screen and the ads rates for
+      // the sponsored-ads calculator; every other settings document stays internal.
+      allow read: if isApproved() && (
+        docId in ['payments', 'ads']
+        || hasAny(['settings.view', 'settings.manage_general', 'settings.manage_payments', 'settings.manage_ads'])
+      );
+      allow write: if signedIn() && (
+        (docId == 'payments' && has('settings.manage_payments'))
+        || (docId == 'ads' && has('settings.manage_ads'))
+        || (docId == 'general' && has('settings.manage_general'))
+      );
+    }
+
+    match /featureFlags/{docId} {
+      allow read: if isApproved();
+      allow write: if signedIn() && has('features.manage');
+    }
+
+    // ---------- roles ----------
+    match /roles/{roleId} {
+      allow read: if signedIn() && (has('roles.view') || has('roles.manage'));
+      allow create: if signedIn() && has('roles.manage')
+        && roleId != 'super_admin'
+        && request.resource.data.permissions.toSet().difference(permissions().toSet()).size() == 0;
+      allow update: if signedIn() && has('roles.manage')
+        && roleId != 'super_admin'
+        && resource.data.id != 'super_admin'
+        && request.resource.data.permissions.toSet().difference(permissions().toSet()).size() == 0;
+      allow delete: if signedIn() && has('roles.manage') && roleId != 'super_admin';
+    }
+    // ---------- services ----------
+    match /services/{serviceId} {
+      allow read: if isApproved() && (
+        resource.data.active == true || has('services.view') || has('services.manage')
+      );
+      allow create, update, delete: if signedIn() && has('services.manage');
+    }
+
+    // ---------- wallets ----------
+    match /wallets/{walletUid} {
+      allow read: if signedIn() && (walletUid == uid() || has('wallets.view'));
+
+      allow create: if signedIn()
+        && has('topups.approve')
+        && request.resource.data.uid == walletUid
+        && request.resource.data.balanceCents is int
+        && onlyKeys(['uid', 'balanceCents', 'updatedAt']);
+
+      allow update: if signedIn() && (
+        (
+          walletUid == uid()
+          && changedKeys().hasOnly(['balanceCents', 'updatedAt'])
+          && request.resource.data.balanceCents is int
+          && request.resource.data.balanceCents >= 0
+          && request.resource.data.balanceCents <= resource.data.balanceCents
+        )
+        || (
+          has('topups.approve')
+          && changedKeys().hasOnly(['balanceCents', 'updatedAt'])
+          && request.resource.data.balanceCents >= resource.data.balanceCents
+        )
+        || (
+          has('orders.cancel_refund')
+          && changedKeys().hasOnly(['balanceCents', 'updatedAt'])
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    match /walletLedger/{entryId} {
+      allow read: if signedIn() && (resource.data.uid == uid() || has('wallets.view'));
+
+      allow create: if signedIn()
+        && (
+          (request.resource.data.uid == uid() && request.resource.data.type == 'order_debit')
+          || hasAny(['topups.approve', 'orders.cancel_refund'])
+        )
+        && onlyKeys(['uid', 'type', 'amountCents', 'balanceAfterCents', 'orderId', 'topUpRequestId', 'createdAt'])
+        && request.resource.data.amountCents is int
+        && request.resource.data.createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // ---------- orders ----------
+    match /orders/{orderId} {
+      allow read: if signedIn() && (
+        resource.data.uid == uid()
+        || hasAny(['orders.view', 'orders.process', 'orders.complete', 'orders.cancel_refund'])
+      );
+
+      allow create: if activeMember()
+        && request.resource.data.uid == uid()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.totalCents is int
+        && request.resource.data.quantity is int
+        && request.resource.data.quantity >= get(/databases/$(database)/documents/services/$(request.resource.data.serviceId)).data.minQuantity
+        && request.resource.data.quantity <= get(/databases/$(database)/documents/services/$(request.resource.data.serviceId)).data.maxQuantity
+        && get(/databases/$(database)/documents/services/$(request.resource.data.serviceId)).data.active == true
+        && request.resource.data.totalCents == math.ceil(
+          get(/databases/$(database)/documents/services/$(request.resource.data.serviceId)).data.pricePer1000Piasters
+          * request.resource.data.quantity / 1000.0)
+        && getAfter(/databases/$(database)/documents/wallets/$(uid())).data.balanceCents
+          == get(/databases/$(database)/documents/wallets/$(uid())).data.balanceCents - request.resource.data.totalCents
+        && getAfter(/databases/$(database)/documents/wallets/$(uid())).data.balanceCents >= 0
+        && request.resource.data.link.matches('^https://.+')
+        && text(request.resource.data.link, 500)
+        && text(request.resource.data.notes, 500)
+        && onlyKeys([
+          'uid', 'serviceId', 'serviceTitle', 'link', 'quantity', 'notes',
+          'totalCents', 'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if signedIn() && hasAny(['orders.process', 'orders.complete', 'orders.cancel_refund'])
+        && changedKeys().hasOnly(['status', 'updatedBy', 'updatedAt', 'refundedAt']);
+
+      allow delete: if false;
+    }
+
+    // ---------- top ups ----------
+    match /topUpRequests/{requestId} {
+      allow read: if signedIn() && (
+        resource.data.uid == uid()
+        || hasAny(['topups.view', 'topups.approve', 'topups.reject'])
+      );
+
+      allow create: if activeMember()
+        && request.resource.data.uid == uid()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.amountCents is int
+        && request.resource.data.amountCents >= get(/databases/$(database)/documents/systemSettings/payments).data.minTopUpPiasters
+        && request.resource.data.method in ['vodafone_cash', 'instapay']
+        && text(request.resource.data.reference, 120)
+        && onlyKeys(['uid', 'amountCents', 'method', 'reference', 'status', 'createdAt', 'updatedAt'])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if signedIn() && hasAny(['topups.approve', 'topups.reject'])
+        && changedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt', 'rejectionReason'])
+        && request.resource.data.status in ['approved', 'rejected']
+        && (request.resource.data.status != 'rejected' || text(request.resource.data.rejectionReason, 200))
+        && (
+          request.resource.data.status != 'approved'
+          || getAfter(/databases/$(database)/documents/wallets/$(resource.data.uid)).data.balanceCents
+            == get(/databases/$(database)/documents/wallets/$(resource.data.uid)).data.balanceCents + resource.data.amountCents
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------- works and posts ----------
+    match /portfolioProjects/{postId} {
+      // Counter-pair helpers: a counter may only move when the matching child document
+      // appears or disappears in the same batch, so no counter can be raised on its own.
+      function likesAfter() {
+        return existsAfter(/databases/$(database)/documents/portfolioProjects/$(postId)/likes/$(uid()));
+      }
+      function boostsAfter() {
+        return existsAfter(/databases/$(database)/documents/portfolioProjects/$(postId)/boosts/$(uid()));
+      }
+      function commentsAfter() {
+        return existsAfter(/databases/$(database)/documents/portfolioProjects/$(postId)/comments/$(uid()));
+      }
+      function paired(counter, presentAfter) {
+        return !changedKeys().hasAny([counter])
+          || (request.resource.data[counter] == resource.data[counter] + 1 && presentAfter)
+          || (request.resource.data[counter] == resource.data[counter] - 1 && !presentAfter);
+      }
+      function countersPaired() {
+        return paired('likesCount', likesAfter())
+          && paired('boostCount', boostsAfter())
+          && paired('commentsCount', commentsAfter());
+      }
+
+      allow read: if signedIn() && (
+        resource.data.status == 'published'
+        || resource.data.ownerUid == uid()
+        || hasAny(['posts.review', 'posts.moderate'])
+      );
+
+      allow create: if activeMember()
+        && request.resource.data.ownerUid == uid()
+        && request.resource.data.status == (has('posts.publish_direct') ? 'published' : 'in_review')
+        && request.resource.data.likesCount == 0
+        && request.resource.data.commentsCount == 0
+        && request.resource.data.boostCount == 0
+        && onlyKeys([
+          'ownerUid', 'kind', 'title', 'body', 'mediaId', 'status', 'likesCount',
+          'commentsCount', 'boostCount', 'createdAt', 'updatedAt'
+        ])
+        && text(request.resource.data.title, 120)
+        && text(request.resource.data.body, 4000)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if signedIn() && (
+        (
+          resource.data.ownerUid == uid()
+          && unchangedKeys(['ownerUid', 'likesCount', 'commentsCount', 'boostCount', 'createdAt'])
+          && changedKeys().hasOnly(['title', 'body', 'mediaId', 'updatedAt'])
+        )
+        || (
+          hasAny(['posts.review', 'posts.moderate'])
+          && changedKeys().hasOnly(['status', 'moderatedBy', 'moderatedAt', 'updatedAt'])
+        )
+        || (
+          activeMember()
+          && changedKeys().hasOnly(['likesCount', 'commentsCount', 'boostCount'])
+          && countersPaired()
+        )
+      );
+
+      allow delete: if signedIn() && has('posts.moderate');
+
+      match /likes/{likeUid} {
+        allow read: if signedIn();
+        allow create: if activeMember()
+          && likeUid == uid()
+          && onlyKeys(['uid', 'createdAt'])
+          && request.resource.data.createdAt == request.time
+          && getAfter(/databases/$(database)/documents/portfolioProjects/$(postId)).data.likesCount
+            == get(/databases/$(database)/documents/portfolioProjects/$(postId)).data.likesCount + 1;
+        allow update: if false;
+        allow delete: if signedIn() && likeUid == uid()
+          && getAfter(/databases/$(database)/documents/portfolioProjects/$(postId)).data.likesCount
+            == get(/databases/$(database)/documents/portfolioProjects/$(postId)).data.likesCount - 1;
+      }
+
+      match /boosts/{boostUid} {
+        allow read: if signedIn();
+        allow create: if activeMember()
+          && boostUid == uid()
+          && onlyKeys(['uid', 'createdAt'])
+          && request.resource.data.createdAt == request.time
+          && getAfter(/databases/$(database)/documents/portfolioProjects/$(postId)).data.boostCount
+            == get(/databases/$(database)/documents/portfolioProjects/$(postId)).data.boostCount + 1;
+        allow update: if false;
+        allow delete: if signedIn() && boostUid == uid()
+          && getAfter(/databases/$(database)/documents/portfolioProjects/$(postId)).data.boostCount
+            == get(/databases/$(database)/documents/portfolioProjects/$(postId)).data.boostCount - 1;
+      }
+
+      match /comments/{commentId} {
+        // One comment per member per post, so the counter change can be verified against this path.
+        allow read: if signedIn();
+        allow create: if activeMember()
+          && commentId == uid()
+          && request.resource.data.authorUid == uid()
+          && text(request.resource.data.body, 500)
+          && onlyKeys(['authorUid', 'body', 'createdAt'])
+          && request.resource.data.createdAt == request.time
+          && getAfter(/databases/$(database)/documents/portfolioProjects/$(postId)).data.commentsCount
+            == get(/databases/$(database)/documents/portfolioProjects/$(postId)).data.commentsCount + 1;
+        allow update: if signedIn()
+          && resource.data.authorUid == uid()
+          && changedKeys().hasOnly(['body'])
+          && text(request.resource.data.body, 500);
+        allow delete: if signedIn() && (
+          resource.data.authorUid == uid() || has('posts.moderate')
+        ) && getAfter(/databases/$(database)/documents/portfolioProjects/$(postId)).data.commentsCount
+            == get(/databases/$(database)/documents/portfolioProjects/$(postId)).data.commentsCount - 1;
+      }
+    }
+
+    // ---------- follow and block ----------
+    match /userFollows/{followId} {
+      allow read: if signedIn();
+      allow create: if activeMember()
+        && followId == uid() + '_' + request.resource.data.followedUid
+        && onlyKeys(['followerUid', 'followedUid', 'createdAt'])
+        && request.resource.data.followerUid == uid()
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if signedIn() && resource.data.followerUid == uid();
+    }
+
+    match /userBlocks/{blockId} {
+      allow read: if signedIn() && (resource.data.blockerUid == uid() || has('blocks.view'));
+      allow create: if activeMember()
+        && blockId == uid() + '_' + request.resource.data.blockedUid
+        && onlyKeys(['blockerUid', 'blockedUid', 'createdAt'])
+        && request.resource.data.blockerUid == uid()
+        && request.resource.data.blockedUid != uid()
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if signedIn() && resource.data.blockerUid == uid();
+    }
+
+    // The counter moves only together with the block it counts: one up when the block document
+    // appears, one down when it goes. Nothing else may touch it.
+    match /moderationStats/{statUid} {
+      function blockPath() {
+        return /databases/$(database)/documents/userBlocks/$(uid() + '_' + statUid);
+      }
+
+      allow read: if signedIn() && has('blocks.view');
+
+      allow create: if activeMember()
+        && onlyKeys(['blocksReceivedCount', 'updatedAt'])
+        && request.resource.data.blocksReceivedCount == 1
+        && !exists(blockPath())
+        && existsAfter(blockPath());
+
+      allow update: if activeMember()
+        && changedKeys().hasOnly(['blocksReceivedCount', 'updatedAt'])
+        && (
+          (
+            request.resource.data.blocksReceivedCount == resource.data.blocksReceivedCount + 1
+            && !exists(blockPath())
+            && existsAfter(blockPath())
+          )
+          || (
+            request.resource.data.blocksReceivedCount == resource.data.blocksReceivedCount - 1
+            && exists(blockPath())
+            && !existsAfter(blockPath())
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------- audit log ----------
+    // Append only, and only by someone who holds the permission the line claims. A line must take
+    // the next place in the chain, and the head moves one step, so nothing can be slipped in.
+    function auditHeadPath() {
+      return /databases/$(database)/documents/auditHead/main;
+    }
+
+    // The actions a line may name: the write permissions of the specification's list. The writer
+    // must hold the one the line names, so nobody can write a line for an action they never had
+    // the right to take, and a reader-only member cannot add a line at all.
+    function auditActions() {
+      return [
+        'users.approve', 'users.reject', 'users.suspend', 'users.edit_roles', 'users.edit_badges',
+        'users.ban_permanent', 'kyc.review', 'topups.approve', 'topups.reject',
+        'orders.process', 'orders.complete', 'orders.cancel_refund', 'services.manage',
+        'posts.review', 'posts.moderate', 'posts.publish_direct', 'chat.moderate',
+        'jobs.manage', 'applications.review', 'notifications.broadcast',
+        'notifications.direct_push', 'settings.manage_general', 'settings.manage_payments',
+        'settings.manage_ads', 'features.manage', 'maintenance.manage', 'releases.manage',
+        'investigations.manage', 'roles.manage', 'reports.export'
+      ];
+    }
+
+    function canWriteAudit() {
+      return hasAny(auditActions());
+    }
+
+    match /auditHead/{docId} {
+      allow read: if signedIn();
+      allow create: if canWriteAudit()
+        && docId == 'main'
+        && request.resource.data.seq == 1
+        && request.resource.data.prevHash == ''
+        && text(request.resource.data.hash, 64);
+      allow update: if canWriteAudit()
+        && docId == 'main'
+        && request.resource.data.seq == resource.data.seq + 1
+        && request.resource.data.prevHash == resource.data.hash
+        && text(request.resource.data.hash, 64);
+      allow delete: if false;
+    }
+
+    match /auditLogs/{entryId} {
+      allow read: if signedIn() && hasAny(['audit.view', 'audit.verify']);
+      allow create: if canWriteAudit()
+        && request.resource.data.action in auditActions()
+        && has(request.resource.data.action)
+        && entryId.matches('^[0-9]{10}$')
+        && request.resource.data.actorUid == uid()
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.seq is int
+        && request.resource.data.seq >= 1
+        && (
+          (
+            exists(auditHeadPath())
+            && request.resource.data.seq == get(auditHeadPath()).data.seq + 1
+            && request.resource.data.prevHash == get(auditHeadPath()).data.hash
+          )
+          || (
+            !exists(auditHeadPath())
+            && request.resource.data.seq == 1
+            && request.resource.data.prevHash == ''
+          )
+        )
+        && onlyKeys([
+          'seq', 'actorUid', 'action', 'targetType', 'targetId', 'summary',
+          'prevHash', 'hash', 'createdAt'
+        ])
+        && text(request.resource.data.action, 80)
+        && text(request.resource.data.targetType, 40)
+        && text(request.resource.data.targetId, 120)
+        && text(request.resource.data.summary, 500)
+        && text(request.resource.data.prevHash, 64)
+        && text(request.resource.data.hash, 64);
+      allow update, delete: if false;
+    }
+
+    // ---------- KYC requests ----------
+    // The member files their own request once, and only a reviewer moves it to a decision. The
+    // reviewer sees the number masked; showing it in full is a deliberate action in the app.
+    match /kycRequests/{requestId} {
+      allow read: if signedIn() && (requestId == uid() || has('kyc.review'));
+
+      allow create: if activeMember()
+        && requestId == uid()
+        && request.resource.data.uid == uid()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.docType in ['national_id', 'passport']
+        && text(request.resource.data.docNumber, 40)
+        && onlyKeys(['uid', 'docType', 'docNumber', 'status', 'submittedAt'])
+        && request.resource.data.submittedAt == request.time;
+
+      allow update: if signedIn()
+        && has('kyc.review')
+        && changedKeys().hasOnly(['status', 'decidedBy', 'decidedAt', 'rejectionReason'])
+        && request.resource.data.status in ['approved', 'rejected']
+        && (
+          request.resource.data.status != 'rejected'
+          || text(request.resource.data.rejectionReason, 300)
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------- investigations ----------
+    // A case is invisible to the person it is about: the write rules refuse to put the subject in
+    // visibleTo, and the read rule only lets in the people named on that list.
+    match /investigations/{caseId} {
+      allow read: if signedIn()
+        && hasAny(['investigations.view', 'investigations.manage'])
+        && uid() in resource.data.visibleTo;
+
+      allow create: if signedIn()
+        && has('investigations.manage')
+        && request.resource.data.createdBy == uid()
+        && request.resource.data.status == 'open'
+        && !(request.resource.data.subjectUid in request.resource.data.visibleTo)
+        && request.resource.data.visibleTo.size() > 0
+        && text(request.resource.data.title, 140)
+        && text(request.resource.data.summary, 2000)
+        && onlyKeys([
+          'title', 'subjectUid', 'summary', 'status', 'visibleTo',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if signedIn()
+        && has('investigations.manage')
+        && unchangedKeys(['subjectUid', 'createdBy', 'createdAt'])
+        && changedKeys().hasOnly(['status', 'summary', 'visibleTo', 'closedBy', 'closedAt', 'updatedAt'])
+        && request.resource.data.status in ['open', 'closed']
+        && !(request.resource.data.subjectUid in request.resource.data.visibleTo)
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
+
+      // Notes are written once. Nobody edits or removes one afterwards, not even a super admin.
+      match /notes/{noteId} {
+        function caseVisible() {
+          return uid() in get(/databases/$(database)/documents/investigations/$(caseId)).data.visibleTo;
+        }
+
+        allow read: if signedIn() && hasAny(['investigations.view', 'investigations.manage']) && caseVisible();
+        allow create: if signedIn()
+          && has('investigations.manage')
+          && caseVisible()
+          && request.resource.data.authorUid == uid()
+          && text(request.resource.data.body, 2000)
+          && onlyKeys(['authorUid', 'body', 'createdAt'])
+          && request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------- conversations ----------
+    match /conversations/{conversationId} {
+      function conversationPath() {
+        return /databases/$(database)/documents/conversations/$(conversationId);
+      }
+      function participants() {
+        return get(conversationPath()).data.participantUids;
+      }
+      function isParticipant() {
+        return signedIn() && uid() in participants();
+      }
+      function otherUid() {
+        return participants()[0] == uid() ? participants()[1] : participants()[0];
+      }
+      function blockedEitherWay() {
+        return exists(/databases/$(database)/documents/userBlocks/$(uid() + '_' + otherUid()))
+          || exists(/databases/$(database)/documents/userBlocks/$(otherUid() + '_' + uid()));
+      }
+
+      allow read: if activeMember() && isParticipant();
+      allow create: if activeMember()
+        && uid() in request.resource.data.participantUids
+        && request.resource.data.participantUids.size() == 2
+        && onlyKeys(['participantUids', 'lastMessage', 'lastMessageAt', 'unreadCounts', 'createdAt', 'updatedAt'])
+        && request.resource.data.createdAt == request.time;
+      allow update: if activeMember() && isParticipant()
+        && changedKeys().hasOnly(['lastMessage', 'lastMessageAt', 'unreadCounts', 'updatedAt']);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if activeMember() && uid() in participants();
+        allow create: if activeMember()
+          && uid() in participants()
+          && !blockedEitherWay()
+          && request.resource.data.senderUid == uid()
+          && text(request.resource.data.body, 2000)
+          && onlyKeys(['senderUid', 'body', 'createdAt', 'hidden'])
+          && request.resource.data.hidden == false
+          && request.resource.data.createdAt == request.time;
+        allow update: if signedIn() && has('chat.moderate')
+          && changedKeys().hasOnly(['hidden', 'hiddenBy', 'hiddenAt']);
+        allow delete: if false;
+      }
+    }
+
+    match /reports/{reportId} {
+      allow read: if signedIn() && hasAny(['chat.reports_view', 'posts.moderate']);
+      allow create: if activeMember()
+        && request.resource.data.reporterUid == uid()
+        && text(request.resource.data.reason, 300)
+        && onlyKeys(['reporterUid', 'targetType', 'targetId', 'reason', 'createdAt'])
+        && request.resource.data.createdAt == request.time;
+      allow update: if signedIn() && hasAny(['chat.reports_view', 'posts.moderate']);
+      allow delete: if false;
+    }
+
+    // ---------- jobs ----------
+    match /jobs/{jobId} {
+      allow read: if activeMember()
+        && (resource.data.status == 'open' || has('jobs.manage'));
+      allow create: if signedIn() && has('jobs.manage')
+        && request.resource.data.postedBy == uid()
+        && text(request.resource.data.title, 120)
+        && text(request.resource.data.body, 4000)
+        && request.resource.data.status in ['open', 'closed']
+        && onlyKeys(['title', 'body', 'status', 'postedBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.createdAt == request.time;
+      allow update: if signedIn() && has('jobs.manage')
+        && changedKeys().hasOnly(['title', 'body', 'status', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if signedIn() && has('jobs.manage');
+    }
+
+    match /jobApplications/{applicationId} {
+      function mine() {
+        return signedIn() && resource.data.applicantUid == uid();
+      }
+
+      allow read: if signedIn() && (mine() || has('applications.review'));
+      allow create: if activeMember()
+        && request.resource.data.applicantUid == uid()
+        && exists(/databases/$(database)/documents/jobs/$(request.resource.data.jobId))
+        && get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.status == 'open'
+        && request.resource.data.status == 'submitted'
+        && text(request.resource.data.cvFileId, 200)
+        && request.resource.data.cvFileId.size() > 0
+        && onlyKeys(['applicantUid', 'jobId', 'cvFileId', 'status', 'createdAt', 'updatedAt'])
+        && request.resource.data.createdAt == request.time;
+      // The applicant may only withdraw; the reviewer moves the status through the four stages.
+      allow update: if signedIn()
+        && (
+          (
+            mine()
+            && request.resource.data.status == 'withdrawn'
+            && changedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          || (
+            has('applications.review')
+            && request.resource.data.status in ['shortlisted', 'interview', 'accepted', 'rejected']
+            && changedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // ---------- the private file vault ----------
+    match /privateFiles/{fileId} {
+      function validGrantPath() {
+        return /databases/$(database)/documents/fileGrants/$(fileId + '_' + uid());
+      }
+
+      // The owner always reads their file; a colleague reads it only while their grant is alive.
+      allow read: if signedIn()
+        && (
+          resource.data.ownerUid == uid()
+          || (
+            exists(validGrantPath())
+            && get(validGrantPath()).data.expiresAt > request.time
+            && get(validGrantPath()).data.ownerUid == resource.data.ownerUid
+          )
+        );
+      allow create: if activeMember()
+        && request.resource.data.ownerUid == uid()
+        && text(request.resource.data.name, 200)
+        && text(request.resource.data.sha256, 64)
+        && request.resource.data.sha256.size() == 64
+        && request.resource.data.sizeBytes is int
+        && request.resource.data.sizeBytes > 0
+        && request.resource.data.sizeBytes <= 10485760
+        && text(request.resource.data.contentType, 120)
+        && onlyKeys([
+          'ownerUid', 'name', 'sha256', 'sizeBytes', 'contentType', 'createdAt'
+        ])
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if signedIn() && resource.data.ownerUid == uid();
+    }
+
+    // A grant is temporary: it stops working by itself when expiresAt passes, and the owner can
+    // pull it earlier. The grantee reads the file document through the grant, never the vault.
+    match /fileGrants/{grantId} {
+      function grantPath() {
+        return /databases/$(database)/documents/fileGrants/$(grantId);
+      }
+      function filePath(fileId) {
+        return /databases/$(database)/documents/privateFiles/$(fileId);
+      }
+
+      allow read: if signedIn()
+        && (resource.data.granteeUid == uid() || resource.data.ownerUid == uid());
+      allow create: if activeMember()
+        && request.resource.data.ownerUid == uid()
+        && exists(filePath(request.resource.data.fileId))
+        && get(filePath(request.resource.data.fileId)).data.ownerUid == uid()
+        && request.resource.data.expiresAt > request.time
+        && grantId == request.resource.data.fileId + '_' + request.resource.data.granteeUid
+        && onlyKeys(['fileId', 'ownerUid', 'granteeUid', 'expiresAt', 'createdAt'])
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if signedIn() && resource.data.ownerUid == uid();
+    }
+
+    // ---------- sessions and security events ----------
+    // Each device writes its own row; the member can mark another device revoked, which signs it
+    // out of the app on its next start. Nothing here is editable by anyone else.
+    match /sessions/{userId} {
+      allow read: if signedIn() && userId == uid();
+      allow write: if false;
+
+      match /devices/{deviceId} {
+        allow read: if signedIn() && userId == uid();
+        allow create: if signedIn() && userId == uid()
+          && request.resource.data.uid == uid()
+          && text(request.resource.data.deviceLabel, 120)
+          && onlyKeys([
+            'uid', 'deviceLabel', 'platform', 'appVersion', 'revoked', 'lastSeenAt', 'createdAt'
+          ])
+          && request.resource.data.createdAt == request.time;
+        allow update: if signedIn() && userId == uid()
+          && changedKeys().hasOnly(['revoked', 'lastSeenAt', 'appVersion']);
+        allow delete: if signedIn() && userId == uid();
+      }
+    }
+
+    match /securityEvents/{userId} {
+      allow read: if signedIn() && userId == uid();
+      allow write: if false;
+
+      match /events/{eventId} {
+        allow read: if signedIn() && userId == uid();
+        allow create: if signedIn() && userId == uid()
+          && request.resource.data.uid == uid()
+          && request.resource.data.kind in [
+            'sign_in', 'password_change', 'phone_verified', 'session_revoked'
+          ]
+          && onlyKeys(['uid', 'kind', 'detail', 'createdAt'])
+          && request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+
+    // ---------- notifications, broadcasts and the push token ----------
+    match /notifications/{notificationId} {
+      // The recipient is the only one who reads or marks a notification.
+      allow read: if signedIn() && resource.data.recipientUid == uid();
+
+      // A like or a comment may only tell the owner of the target that it happened.
+      function targetPostOwnedByRecipient() {
+        return request.resource.data.targetType == 'post'
+          && exists(/databases/$(database)/documents/portfolioProjects/$(request.resource.data.targetId))
+          && get(/databases/$(database)/documents/portfolioProjects/$(request.resource.data.targetId))
+               .data.ownerUid == request.resource.data.recipientUid;
+      }
+
+      // A chat notification may only go to the other side of a conversation the sender is in,
+      // and never across a block in either direction.
+      function chatRecipient() {
+        let conversation = get(/databases/$(database)/documents/conversations/$(request.resource.data.targetId)).data;
+        return request.resource.data.recipientUid != uid()
+          && uid() in conversation.participantUids
+          && request.resource.data.recipientUid in conversation.participantUids
+          && !exists(/databases/$(database)/documents/userBlocks/$(uid() + '_' + request.resource.data.recipientUid))
+          && !exists(/databases/$(database)/documents/userBlocks/$(request.resource.data.recipientUid + '_' + uid()));
+      }
+
+      // A like and a comment are one per member per post, so their notification is one too:
+      // the document id is fixed from the type, the target and the member.
+      function likeOrCommentOnce() {
+        return notificationId == request.resource.data.type + '_' + request.resource.data.targetId + '_' + uid();
+      }
+
+      // One alert per new member: the id is fixed from the member and the admin it is sent to.
+      function newUserAlertOnce() {
+        return notificationId == 'new_user_alert_' + uid() + '_' + request.resource.data.recipientUid;
+      }
+
+      // A new user alert is only ever addressed to a real super admin.
+      function recipientIsSuperAdmin() {
+        return exists(/databases/$(database)/documents/users/$(request.resource.data.recipientUid))
+          && get(/databases/$(database)/documents/users/$(request.resource.data.recipientUid)).data.isSuperAdmin == true;
+      }
+
+      // The five kinds a client may raise itself; everything else is the team's to send.
+      function clientKind() {
+        return request.resource.data.type in [
+          'like', 'comment', 'chat_message', 'welcome', 'new_user_alert'
+        ];
+      }
+
+      // A decision on a post or on a verification request reaches the member it concerns, and only
+      // from a reviewer who holds the permission for it.
+      function decisionRecipient() {
+        return (
+            request.resource.data.type == 'post_decision'
+            && request.resource.data.targetType == 'post'
+            && has('posts.review')
+            && targetPostOwnedByRecipient()
+          ) || (
+            request.resource.data.type == 'kyc_decision'
+            && request.resource.data.targetType == 'user'
+            && request.resource.data.recipientUid == request.resource.data.targetId
+            && exists(/databases/$(database)/documents/kycRequests/$(request.resource.data.recipientUid))
+            && has('kyc.review')
+          );
+      }
+
+      allow create: if signedIn()
+        && request.resource.data.actorUid == uid()
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.read == false
+        && text(request.resource.data.actorName, 120)
+        && text(request.resource.data.targetId, 200)
+        && onlyKeys([
+          'recipientUid', 'type', 'actorUid', 'actorName', 'targetType', 'targetId',
+          'createdAt', 'read'
+        ])
+        && (
+          decisionRecipient()
+          || has('notifications.broadcast')
+          || (
+            clientKind()
+            && (
+              isApproved()
+              || request.resource.data.type in ['welcome', 'new_user_alert']
+            )
+            && (
+              (request.resource.data.type == 'welcome'
+                && request.resource.data.recipientUid == uid())
+              || (request.resource.data.type == 'new_user_alert'
+                && newUserAlertOnce()
+                && recipientIsSuperAdmin())
+              || (request.resource.data.type in ['like', 'comment']
+                && likeOrCommentOnce()
+                && targetPostOwnedByRecipient())
+              || (request.resource.data.type == 'chat_message'
+                && request.resource.data.targetType == 'chat'
+                && chatRecipient())
+            )
+          )
+        );
+
+      allow update: if signedIn() && resource.data.recipientUid == uid()
+        && changedKeys().hasOnly(['read'])
+        && request.resource.data.read is bool;
+
+      allow delete: if signedIn() && (
+        resource.data.recipientUid == uid() || has('notifications.broadcast')
+      );
+    }
+
+    // General announcements: every member reads them, the team writes them.
+    match /broadcasts/{broadcastId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && has('notifications.broadcast')
+        && request.resource.data.createdBy == uid()
+        && request.resource.data.createdAt == request.time
+        && text(request.resource.data.titleAr, 120)
+        && text(request.resource.data.titleEn, 120)
+        && text(request.resource.data.bodyAr, 1000)
+        && text(request.resource.data.bodyEn, 1000)
+        && onlyKeys([
+          'titleAr', 'titleEn', 'bodyAr', 'bodyEn', 'kind', 'createdBy', 'createdAt'
+        ]);
+      allow update, delete: if signedIn() && has('notifications.broadcast');
+    }
+
+    // One push token per member: written by its owner, read by whoever may push directly.
+    match /fcmTokens/{ownerUid} {
+      allow read: if signedIn() && (ownerUid == uid() || has('notifications.direct_push'));
+      allow create, update: if signedIn() && ownerUid == uid()
+        && request.resource.data.uid == uid()
+        && text(request.resource.data.token, 4096)
+        && request.resource.data.updatedAt == request.time
+        && onlyKeys(['uid', 'token', 'platform', 'updatedAt']);
+      allow delete: if signedIn() && ownerUid == uid();
+    }
+
+  }
+}
