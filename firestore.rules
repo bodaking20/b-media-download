@@ -352,10 +352,8 @@ service cloud.firestore {
 
     // ---------- orders ----------
     match /orders/{orderId} {
-      allow read: if signedIn() && (
-        resource.data.uid == uid()
-        || hasAny(['orders.view', 'orders.process', 'orders.complete', 'orders.cancel_refund'])
-      );
+      allow read: if signedIn() && resource.data.uid == uid();
+      allow read: if signedIn() && hasAny(['orders.view', 'orders.process', 'orders.complete', 'orders.cancel_refund']);
 
       allow create: if activeMember()
         && request.resource.data.uid == uid()
@@ -389,10 +387,8 @@ service cloud.firestore {
 
     // ---------- top ups ----------
     match /topUpRequests/{requestId} {
-      allow read: if signedIn() && (
-        resource.data.uid == uid()
-        || hasAny(['topups.view', 'topups.approve', 'topups.reject'])
-      );
+      allow read: if signedIn() && resource.data.uid == uid();
+      allow read: if signedIn() && hasAny(['topups.view', 'topups.approve', 'topups.reject']);
 
       allow create: if activeMember()
         && request.resource.data.uid == uid()
@@ -763,7 +759,7 @@ service cloud.firestore {
           || exists(/databases/$(database)/documents/userBlocks/$(otherUid() + '_' + uid()));
       }
 
-      allow read: if activeMember() && isParticipant();
+      allow read: if activeMember() && uid() in resource.data.participantUids;
       allow create: if activeMember()
         && uid() in request.resource.data.participantUids
         && request.resource.data.participantUids.size() == 2
