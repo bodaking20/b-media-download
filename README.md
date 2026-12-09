@@ -3,20 +3,21 @@
 Installable Android builds of B Media. This repository holds release APKs only; the application
 source is not published here.
 
-**Install 1.0.4.** It is 1.0.3 plus one change: when the server refuses a read, the app shows an
-Arabic message at the top of the screen with a retry button and the name of the data that was
-refused, instead of closing a second after the first screen.
+**Install 1.0.5.** It is 1.0.4 plus two things: the orders list, the top-up list and the wallet
+ledger no longer ask the server to sort them (that needed an index this project does not have, and
+without it the server refuses the read), and the red message now names the kind of failure next to
+the data name.
 
 | File | Edition | What it is |
 | --- | --- | --- |
-| BMedia-1.0.4.apk | Client (team members) | The app a member installs to browse, order and top up. |
-| BMediaAdmin-1.0.4.apk | Admin | The same application with the admin panel enabled, for staff. |
+| BMedia-1.0.5.apk | Client (team members) | The app a member installs to browse, order and top up. |
+| BMediaAdmin-1.0.5.apk | Admin | The same application with the admin panel enabled, for staff. |
 
-Both are version 1.0.4 (versionCode 5) and signed with the same release key as 1.0.1, so they
+Both are version 1.0.5 (versionCode 6) and signed with the same release key as 1.0.1, so they
 install straight over it without uninstalling. Earlier releases stay where they are.
 
-If the red message appears, copy the line that starts with the data names and send it: that names
-exactly which read the server refused.
+If the red message appears, copy the line that starts with the data names (it now includes the
+failure kind) and send it: that names exactly which read the server refused, and why.
 
 ## Installing
 
@@ -29,6 +30,6 @@ be installed side by side.
 ## Checksums
 
 ```
-c2361006d59026f0d71bcd011687d53852efbabeb4956b1ebef99eccb4cff575  BMedia-1.0.4.apk
-a823a85cf41e2e300cfbdf73f3c4af6e102810f5702699b1e3299c2d086b85ca  BMediaAdmin-1.0.4.apk
+1b9f89437028ede604fe562398fcb177a5fc63ede805ec1b2b9c081a4b31acc9  BMedia-1.0.5.apk
+b9253a968e51907c083fa070de5ba0ca882ddaf9c2305f24716428e46bbb30a7  BMediaAdmin-1.0.5.apk
 ```
